@@ -22,6 +22,8 @@ import re
 from pathlib import Path
 from dataclasses import dataclass
 
+import gc
+
 import numpy as np
 import pandas as pd
 from scipy.sparse import csr_matrix
@@ -46,9 +48,7 @@ class Engine:
     ratings: pd.DataFrame
     movie_index: dict          # movieId -> row index in similarity matrices
     index_movie: dict          # row index -> movieId
-    cf_sim: np.ndarray         # collaborative-filtering item-item similarity
-    content_sim: np.ndarray    # genre-based item-item similarity
-    hybrid_sim: np.ndarray     # blended similarity actually used for lookups
+    hybrid_sim: np.ndarray     # blended similarity actually used for lookups (float32)
     user_ids: list
 
 
@@ -115,33 +115,41 @@ def load_engine(cf_weight: float = 0.75, min_ratings_for_cf: int = 3) -> Engine:
     movie_means = np.asarray(mat.sum(axis=1)).flatten() / np.maximum(
         np.diff(mat.indptr), 1
     )
-    mat_centered = mat.tocsr().astype(float).copy()
+    mat_centered = mat.tocsr().astype(np.float32).copy()
     for i in range(mat_centered.shape[0]):
         start, end = mat_centered.indptr[i], mat_centered.indptr[i + 1]
         mat_centered.data[start:end] -= movie_means[i]
 
-    cf_sim = cosine_similarity(mat_centered, dense_output=True)
+    # float32 dense_output halves memory vs the sklearn default (float64) --
+    # with ~9.7k movies each NxN matrix is ~750MB at float64 vs ~375MB at
+    # float32, which matters a lot on memory-capped hosting (e.g. Render
+    # free tier's 512MB limit).
+    cf_sim = cosine_similarity(mat_centered, dense_output=True).astype(np.float32)
 
     # --- Content-based: TF-IDF over genre tokens -> cosine sim
     genre_corpus = movies["genres"].str.replace("|", " ", regex=False)
     tfidf = TfidfVectorizer(token_pattern=r"[A-Za-z\-]+")
     genre_matrix = tfidf.fit_transform(genre_corpus)
-    content_sim = cosine_similarity(genre_matrix, dense_output=True)
+    content_sim = cosine_similarity(genre_matrix, dense_output=True).astype(np.float32)
 
     # --- Blend. Movies with few ratings lean more on content similarity.
     reliability = np.clip(movies["rating_count"].to_numpy() / min_ratings_for_cf, 0, 1)
-    reliability = reliability.reshape(-1, 1)
-    w = cf_weight * np.minimum(reliability, reliability.T)
+    reliability = reliability.reshape(-1, 1).astype(np.float32)
+    w = (cf_weight * np.minimum(reliability, reliability.T)).astype(np.float32)
     hybrid_sim = w * cf_sim + (1 - w) * content_sim
     np.fill_diagonal(hybrid_sim, 0)
+
+    # cf_sim/content_sim are only ever used to build hybrid_sim -- nothing
+    # downstream reads them again, so drop the references and force a
+    # collection before the engine is cached for the life of the process.
+    del cf_sim, content_sim, mat_centered, mat, w, reliability
+    gc.collect()
 
     _engine = Engine(
         movies=movies,
         ratings=ratings,
         movie_index=movie_index,
         index_movie=index_movie,
-        cf_sim=cf_sim,
-        content_sim=content_sim,
         hybrid_sim=hybrid_sim,
         user_ids=user_ids_sorted,
     )
