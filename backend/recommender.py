@@ -55,8 +55,19 @@ class Engine:
 _engine: Engine | None = None
 
 
-def load_engine(cf_weight: float = 0.75, min_ratings_for_cf: int = 3) -> Engine:
-    """Build (or return the cached) recommendation engine."""
+def load_engine(
+    cf_weight: float = 0.75,
+    min_ratings_for_cf: int = 3,
+    min_catalog_votes: int = 5,
+) -> Engine:
+    """Build (or return the cached) recommendation engine.
+
+    min_catalog_votes drops movies with very few ratings from the
+    similarity matrices entirely (not just from result lists). This is
+    the main memory lever: the similarity matrices are O(N^2), so cutting
+    N from ~9.7k to a few thousand shrinks memory by 5-10x -- necessary
+    to fit in constrained hosting (e.g. Render's free 512MB tier).
+    """
     global _engine
     if _engine is not None:
         return _engine
@@ -84,15 +95,19 @@ def load_engine(cf_weight: float = 0.75, min_ratings_for_cf: int = 3) -> Engine:
     else:
         movies["poster_url"] = None
 
-    # Popularity / quality stats, used for "Trending" rows and as a CF
-    # cold-start guard (movies with very few ratings get an unreliable
-    # similarity signal from collaborative filtering alone).
+    # Popularity / quality stats, used for "Trending" rows, as a CF
+    # cold-start guard, and now also to decide which movies are even
+    # worth keeping in the similarity matrices at all.
     stats = ratings.groupby("movieId")["rating"].agg(["mean", "count"]).rename(
         columns={"mean": "avg_rating", "count": "rating_count"}
     )
     movies = movies.merge(stats, on="movieId", how="left")
     movies["avg_rating"] = movies["avg_rating"].fillna(0).round(2)
     movies["rating_count"] = movies["rating_count"].fillna(0).astype(int)
+
+    # Drop sparse, low-signal movies before building the NxN similarity
+    # matrices -- this is what actually controls memory (O(N^2)).
+    movies = movies[movies["rating_count"] >= min_catalog_votes].reset_index(drop=True)
 
     movie_index = {mid: i for i, mid in enumerate(movies["movieId"])}
     index_movie = {i: mid for mid, i in movie_index.items()}
@@ -133,17 +148,23 @@ def load_engine(cf_weight: float = 0.75, min_ratings_for_cf: int = 3) -> Engine:
     content_sim = cosine_similarity(genre_matrix, dense_output=True).astype(np.float32)
 
     # --- Blend. Movies with few ratings lean more on content similarity.
+    # Built incrementally (rather than "hybrid = w*cf + (1-w)*content" in
+    # one expression) so cf_sim can be freed before content_sim ever needs
+    # to coexist with the growing hybrid_sim array -- keeps peak memory to
+    # roughly two NxN matrices instead of three.
     reliability = np.clip(movies["rating_count"].to_numpy() / min_ratings_for_cf, 0, 1)
     reliability = reliability.reshape(-1, 1).astype(np.float32)
     w = (cf_weight * np.minimum(reliability, reliability.T)).astype(np.float32)
-    hybrid_sim = w * cf_sim + (1 - w) * content_sim
-    np.fill_diagonal(hybrid_sim, 0)
 
-    # cf_sim/content_sim are only ever used to build hybrid_sim -- nothing
-    # downstream reads them again, so drop the references and force a
-    # collection before the engine is cached for the life of the process.
-    del cf_sim, content_sim, mat_centered, mat, w, reliability
+    hybrid_sim = w * cf_sim
+    del cf_sim
     gc.collect()
+
+    hybrid_sim += (1 - w) * content_sim
+    del content_sim, w, reliability, mat_centered, mat
+    gc.collect()
+
+    np.fill_diagonal(hybrid_sim, 0)
 
     _engine = Engine(
         movies=movies,
