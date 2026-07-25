@@ -1,0 +1,78 @@
+.picker {
+  width: 100%;
+  max-width: 720px;
+  background: var(--bg-raised);
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  padding: 32px;
+  animation: modal-in 220ms cubic-bezier(.2,.8,.2,1);
+}
+
+.picker__title {
+  font-family: var(--font-display);
+  font-size: 34px;
+  margin: 0 0 8px;
+  letter-spacing: 0.4px;
+}
+
+.picker__subtitle {
+  color: var(--ink-dim);
+  font-size: 13.5px;
+  max-width: 520px;
+  margin: 0 0 26px;
+  line-height: 1.5;
+}
+
+.picker__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 14px;
+  max-height: 55vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.picker__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 18px 10px 14px;
+  color: var(--ink);
+  transition: border-color 160ms ease, transform 160ms ease;
+}
+.picker__card:hover {
+  border-color: var(--amber);
+  transform: translateY(-2px);
+}
+
+.picker__avatar {
+  width: 44px; height: 44px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.picker__name { font-weight: 600; font-size: 13.5px; }
+.picker__count { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-faint); }
+.picker__picks {
+  font-size: 10.5px;
+  color: var(--teal);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+@media (max-width: 640px) {
+  .picker { padding: 22px; }
+}
